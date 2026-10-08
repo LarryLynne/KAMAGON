@@ -1615,7 +1615,10 @@ function renderEventsChunk() {
 
 function calculateFleetRequirements() {
     if (yardEvents && yardEvents.length > 0) {
-        totalOpsData = {}; 
+        // Очищаємо тільки ті двори, які зараз перераховуються
+        const yardsToUpdate = new Set(yardEvents.map(ev => ev.yard));
+        yardsToUpdate.forEach(y => { totalOpsData[y] = {}; });
+        
         yardEvents.forEach(ev => {
             if (!totalOpsData[ev.yard]) totalOpsData[ev.yard] = {};
             if (!totalOpsData[ev.yard][ev.day]) totalOpsData[ev.yard][ev.day] = Array(24).fill(0);
@@ -1626,7 +1629,9 @@ function calculateFleetRequirements() {
 
     if (Object.keys(totalOpsData).length === 0) return;
 
-    fleetActiveState = {}; 
+    // Створюємо бекап ручних правок перед системним перерахунком
+    const backupFleet = JSON.parse(JSON.stringify(fleetActiveState));
+    const backupSystem = JSON.parse(JSON.stringify(systemFleetState));
 
     const yardNorms = {};
     for(let node in yardDictionary) {
@@ -1717,6 +1722,32 @@ function calculateFleetRequirements() {
                     kamag: [...hourObj.kamag],
                     man: [...hourObj.man]
                 }));
+            }
+        }
+    }
+
+    // ВІДНОВЛЕННЯ РУЧНИХ ПРАВОК
+    for (let y in fleetActiveState) {
+        for (let d in fleetActiveState[y]) {
+            for (let h = 0; h < 24; h++) {
+                if (backupFleet[y] && backupFleet[y][d] && backupFleet[y][d][h]) {
+                    const oldSt = backupFleet[y][d][h];
+                    const newSt = fleetActiveState[y][d][h];
+                    const oldSys = (backupSystem[y] && backupSystem[y][d] && backupSystem[y][d][h]) ? backupSystem[y][d][h] : null;
+
+                    const restoreManual = (type, i) => {
+                        if (i < oldSt[type].length) {
+                            if (oldSt[type][i] === 2) {
+                                newSt[type][i] = 2; // Повертаємо ручне додавання
+                            } else if (oldSt[type][i] === 0 && oldSys && oldSys[type][i] === 1) {
+                                newSt[type][i] = 0; // Повертаємо ручне видалення
+                            }
+                        }
+                    };
+
+                    for (let i = 0; i < newSt.kamag.length; i++) restoreManual('kamag', i);
+                    for (let i = 0; i < newSt.man.length; i++) restoreManual('man', i);
+                }
             }
         }
     }
