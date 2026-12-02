@@ -37,6 +37,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const saveFactBtn = document.getElementById('saveFactGoogleBtn');
     if (saveFactBtn) saveFactBtn.addEventListener('click', saveFactToGoogle);
 
+    const saveCustomFactBtn = document.getElementById('saveCustomFactGoogleBtn');
+    if (saveCustomFactBtn) {
+        saveCustomFactBtn.addEventListener('click', () => {
+            const yards = Object.keys(factOpsMatrix).sort();
+            if (yards.length === 0) return alert("Немає розрахованих даних для збереження!");
+            if (typeof openSaveCustomModal === 'function') {
+                openSaveCustomModal(yards, 'fact');
+            }
+        });
+    }
+
     const saveAllFactBtn = document.getElementById('saveAllFactGoogleBtn');
     if (saveAllFactBtn) saveAllFactBtn.addEventListener('click', saveAllFactToGoogle);
 
@@ -874,43 +885,12 @@ async function loadFactFromGoogle() {
     } catch (e) { alert("Помилка завантаження"); console.error(e); } finally { btn.innerText = originalText; }
 }
 
-async function saveFactToGoogle() {
-    const yard = document.getElementById('factYardSelect').value;
-    if (!yard) return alert("Оберіть автодвір!");
-    const btn = document.getElementById('saveFactGoogleBtn');
-    btn.innerText = "⏳ Збереження...";
-    const days = getFactFilteredDates(yard);
-    if (days.length === 0) { alert("Немає даних у вибраному періоді!"); btn.innerText = "Зберегти (поточний)"; return; }
-    const { hourlyRequirements, totalK, totalM } = getFactFleetRequirements(yard, days);
-    const aggregatedRows = [];
-    days.forEach(day => {
-        for (let h = 0; h < 24; h++) {
-            const opsCount = (factOpsMatrix[yard] && factOpsMatrix[yard][day]) ? factOpsMatrix[yard][day][h].total : 0;
-            const req = hourlyRequirements[day][h];
-            const kArr = Array(totalK).fill(0).map((_, i) => i < req.kamag ? 1 : 0);
-            const mArr = Array(totalM).fill(0).map((_, i) => i < req.man ? 1 : 0);
-            const stateString = `${kArr.join(',')}|${mArr.join(',')}`;
-            if (opsCount > 0 || req.kamag > 0 || req.man > 0) { aggregatedRows.push([yard, day, h, stateString, opsCount]); }
-        }
-    });
-    try {
-        await fetch(RESULTS_SCRIPT_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'saveFactAggregated', yard: yard, rows: aggregatedRows, dates: days })
-        });
-        btn.innerText = "✅ Збережено!";
-    } catch (e) { btn.innerText = "❌ Помилка"; }
-    setTimeout(() => btn.innerText = "Зберегти (поточний)", 3000);
-}
 
-async function saveAllFactToGoogle() {
-    const yards = Object.keys(factOpsMatrix);
-    if (yards.length === 0) return alert("Немає розрахованих даних для збереження!");
-    const btn = document.getElementById('saveAllFactGoogleBtn');
-    btn.innerText = "⏳ Збереження..."; btn.disabled = true;
-    const aggregatedRows = []; const allFilteredDays = new Set();
-    yards.forEach(yard => {
+async function sendFactBatch(yardsBatch, actionName = 'saveAllFactAggregated') {
+    const aggregatedRows = [];
+    const allFilteredDays = new Set();
+
+    yardsBatch.forEach(yard => {
         const days = getFactFilteredDates(yard);
         if (days.length > 0) {
             const { hourlyRequirements, totalK, totalM } = getFactFleetRequirements(yard, days);
@@ -922,22 +902,163 @@ async function saveAllFactToGoogle() {
                     const kArr = Array(totalK).fill(0).map((_, i) => i < req.kamag ? 1 : 0);
                     const mArr = Array(totalM).fill(0).map((_, i) => i < req.man ? 1 : 0);
                     const stateString = `${kArr.join(',')}|${mArr.join(',')}`;
-                    if (opsCount > 0 || req.kamag > 0 || req.man > 0) { aggregatedRows.push([yard, day, h, stateString, opsCount]); }
+                    if (opsCount > 0 || req.kamag > 0 || req.man > 0) {
+                        aggregatedRows.push([yard, day, h, stateString, opsCount]);
+                    }
                 }
             });
         }
     });
-    if (aggregatedRows.length === 0) { alert("Немає розрахованих даних!"); btn.innerText = "Зберегти ВСІ"; btn.disabled = false; return; }
+
+    if (aggregatedRows.length === 0) return { skipped: true };
+
+    const response = await fetch(RESULTS_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+            action: actionName,
+            yards: yardsBatch,
+            rows: aggregatedRows,
+            dates: Array.from(allFilteredDays)
+        })
+    });
+
+    const result = await response.json();
+    if (!result.success) {
+        throw new Error(result.error || "Невідома помилка сервера");
+    }
+    return { skipped: false, result };
+}
+
+async function saveFactToGoogle() {
+    const yard = document.getElementById('factYardSelect').value;
+    if (!yard) return alert("Оберіть автодвір!");
+
+    const btn = document.getElementById('saveFactGoogleBtn');
+    const originalText = btn.innerText;
+    btn.innerText = "⏳ Збереження...";
+    btn.disabled = true;
+
+    const days = getFactFilteredDates(yard);
+    if (days.length === 0) {
+        alert("Немає даних у вибраному періоді!");
+        btn.innerText = originalText;
+        btn.disabled = false;
+        return;
+    }
+
+    const { hourlyRequirements, totalK, totalM } = getFactFleetRequirements(yard, days);
+    const aggregatedRows = [];
+    days.forEach(day => {
+        for (let h = 0; h < 24; h++) {
+            const opsCount = (factOpsMatrix[yard] && factOpsMatrix[yard][day]) ? factOpsMatrix[yard][day][h].total : 0;
+            const req = hourlyRequirements[day][h];
+            const kArr = Array(totalK).fill(0).map((_, i) => i < req.kamag ? 1 : 0);
+            const mArr = Array(totalM).fill(0).map((_, i) => i < req.man ? 1 : 0);
+            const stateString = `${kArr.join(',')}|${mArr.join(',')}`;
+            if (opsCount > 0 || req.kamag > 0 || req.man > 0) {
+                aggregatedRows.push([yard, day, h, stateString, opsCount]);
+            }
+        }
+    });
+
     try {
-        await fetch(RESULTS_SCRIPT_URL, {
+        const response = await fetch(RESULTS_SCRIPT_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'saveAllFactAggregated', yards: yards, rows: aggregatedRows, dates: Array.from(allFilteredDays) })
+            body: JSON.stringify({
+                action: 'saveFactAggregated',
+                yard: yard,
+                rows: aggregatedRows,
+                dates: days
+            })
         });
-        btn.innerText = "✅ Всі збережено!";
-    } catch (e) { console.error(e); btn.innerText = "❌ Помилка"; }
-    setTimeout(() => { btn.innerText = "Зберегти ВСІ"; btn.disabled = false; }, 3000);
+        const result = await response.json();
+        if (!result.success) {
+            throw new Error(result.error || "Невідома помилка сервера");
+        }
+        btn.innerText = "✅ Збережено!";
+    } catch (e) {
+        console.error("Помилка збереження поточного Факту:", e);
+        alert("Помилка збереження: " + e.message);
+        btn.innerText = "❌ Помилка";
+    }
+    setTimeout(() => {
+        btn.innerText = originalText;
+        btn.disabled = false;
+    }, 3000);
 }
+
+async function saveAllFactToGoogle() {
+    const yards = Object.keys(factOpsMatrix);
+    if (yards.length === 0) return alert("Немає розрахованих даних для збереження!");
+
+    const btn = document.getElementById('saveAllFactGoogleBtn');
+    const originalText = btn.innerText;
+    btn.disabled = true;
+
+    const BATCH_SIZE = 5;
+    let savedBatches = 0;
+
+    try {
+        for (let i = 0; i < yards.length; i += BATCH_SIZE) {
+            const batch = yards.slice(i, i + BATCH_SIZE);
+            btn.innerText = `⏳ ${Math.min(i + BATCH_SIZE, yards.length)} / ${yards.length}...`;
+            const res = await sendFactBatch(batch, 'saveAllFactAggregated');
+            if (!res.skipped) savedBatches++;
+        }
+
+        if (savedBatches === 0) {
+            alert("Немає розрахованих даних у вибраному періоді!");
+            btn.innerText = originalText;
+            btn.disabled = false;
+            return;
+        }
+        btn.innerText = "✅ Всі збережено!";
+    } catch (e) {
+        console.error("Помилка збереження всіх Фактів:", e);
+        alert("Помилка збереження: " + e.message);
+        btn.innerText = "❌ Помилка";
+    }
+    setTimeout(() => {
+        btn.innerText = originalText;
+        btn.disabled = false;
+    }, 3000);
+}
+
+window.executeFactSaveMultiple = async function(selectedYards) {
+    const btn = document.getElementById('saveCustomFactGoogleBtn');
+    const originalText = btn.innerText;
+    btn.disabled = true;
+
+    const BATCH_SIZE = 5;
+    let savedBatches = 0;
+
+    try {
+        for (let i = 0; i < selectedYards.length; i += BATCH_SIZE) {
+            const batch = selectedYards.slice(i, i + BATCH_SIZE);
+            btn.innerText = `⏳ ${Math.min(i + BATCH_SIZE, selectedYards.length)} / ${selectedYards.length}...`;
+            const res = await sendFactBatch(batch, 'saveAllFactAggregated');
+            if (!res.skipped) savedBatches++;
+        }
+
+        if (savedBatches === 0) {
+            alert("Немає розрахованих даних для обраних автодворів у вибраному періоді!");
+            btn.innerText = originalText;
+            btn.disabled = false;
+            return;
+        }
+        btn.innerText = "✅ Збережено!";
+    } catch (e) {
+        console.error("Помилка збереження обраних Фактів:", e);
+        alert("Помилка збереження: " + e.message);
+        btn.innerText = "❌ Помилка";
+    }
+    setTimeout(() => {
+        btn.innerText = originalText;
+        btn.disabled = false;
+    }, 3000);
+};
 
 
 window.exportFactToExcel = async function(workbook) {
